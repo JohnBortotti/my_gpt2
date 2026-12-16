@@ -72,7 +72,7 @@ class MLP(nn.Module):
     def __init__(self, config):
         super().__init__()
         self.c_fc = nn.Linear(config.n_embd, 4 * config.n_embd, bias=config.bias)
-        self.gelu = nn.GELU()
+        self.gelu = nn.GELU(approximate='tanh')
         self.c_proj = nn.Linear(4 * config.n_embd, config.n_embd, bias=config.bias)
         self.dropout = nn.Dropout(config.dropout)
 
@@ -120,6 +120,32 @@ class GPT(nn.Module):
         for pn, p in self.named_parameters():
             if pn.endswith('c_proj.weight'):
                 torch.nn.init.normal_(p, mean=0.0, std=0.02/math.sqrt(2 * config.n_layer))
+
+    @classmethod
+    def from_pretrained(cls):
+        from transformers import GPT2LMHeadModel
+        config = Config(n_layer=12, n_head=12, n_embd=768,
+                        vocab_size=50257, block_size=1024, bias=True)
+        model = cls(config)
+        sd = model.state_dict()
+
+        sd_hf = GPT2LMHeadModel.from_pretrained('gpt2').state_dict()
+        sd_hf = {k: v for k, v in sd_hf.items()
+                 if not k.endswith(('.attn.bias', '.attn.masked_bias'))}
+
+        # HF usa Conv1D: peso guardado como [in, out]; nn.Linear é [out, in]
+        transposed = ('attn.c_attn.weight', 'attn.c_proj.weight',
+                      'mlp.c_fc.weight', 'mlp.c_proj.weight')
+
+        with torch.no_grad():
+            for k, v in sd_hf.items():
+                if k.endswith(transposed):
+                    assert v.shape[::-1] == sd[k].shape, k
+                    sd[k].copy_(v.t())
+                else:
+                    assert v.shape == sd[k].shape, k
+                    sd[k].copy_(v)
+        return model
 
     def get_num_params(self, non_embedding=True):
         """
